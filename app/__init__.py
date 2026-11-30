@@ -1,1 +1,1 @@
-"""CodeSnooper Agents package."""
+"""Hire Pivot Agents package."""

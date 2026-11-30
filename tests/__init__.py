@@ -1,1 +1,1 @@
-"""Tests suite for CodeSnooper Agents."""
+"""Tests suite for Hire Pivot Agents."""

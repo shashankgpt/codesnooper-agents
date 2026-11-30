@@ -7,7 +7,7 @@ def test_hello_endpoint(client: TestClient) -> None:
     assert response.status_code == 200
 
     data = response.json()
-    assert "Hello from CodeSnooper Agents!" in data["message"]
+    assert "Hello from Hire Pivot Agents!" in data["message"]
     assert "environment" in data
     assert "version" in data
     assert data["version"] == "0.1.0"

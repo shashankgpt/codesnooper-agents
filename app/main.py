@@ -34,7 +34,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
 
     app = FastAPI(
-        title="CodeSnooper Agents",
+        title="Hire Pivot Agents",
         description="Agent workflows platform powered by FastAPI, LangChain, and LangGraph",
         version="0.1.0",
         lifespan=lifespan,
