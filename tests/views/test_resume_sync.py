@@ -591,7 +591,11 @@ async def test_concurrent_resume_sync_jobs_execute_sequentially_without_data_los
         new_skills = list(set((current.skills or []) + updates.get("skills", [])))
         new_exp = list(current.experience or [])
         if "new_company" in updates:
-            new_exp.append(ResumeSchema.model_validate({"experience": [{"company": updates["new_company"], "title": "Eng"}]}).experience[0])
+            new_exp.append(
+                ResumeSchema.model_validate(
+                    {"experience": [{"company": updates["new_company"], "title": "Eng"}]}
+                ).experience[0]
+            )
         execution_order.append(f"end_{job_tag}")
         return ResumeCombineResponse(
             profile=ResumeSchema(
@@ -650,4 +654,3 @@ async def test_concurrent_resume_sync_jobs_execute_sequentially_without_data_los
     assert "Initial Corp" in companies
     assert "Backend Corp" in companies
     assert "Frontend Corp" in companies
-

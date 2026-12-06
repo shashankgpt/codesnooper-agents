@@ -21,7 +21,7 @@ class HealthController:
     def get_hello(self) -> HelloResponse:
         """Construct welcome payload."""
         return HelloResponse(
-            message="Hello from CodeSnooper Agents! 🚀",
+            message="Hello from Hire Pivot Agents! 🚀",
             environment=self._settings.app_env,
             version="0.1.0",
         )
