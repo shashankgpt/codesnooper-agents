@@ -10,7 +10,7 @@
 
 - **Framework:** Next.js `16.4.6` (Pages Router) · React `19.3` · TypeScript · Tailwind CSS
 - **Auth & Routing:** NextAuth v4 (Firebase Auth) + `src/proxy.ts` middleware + `getServerSideProps` SSR guards
-- **Central Brand Config:** `src/shared/brand.ts` (`Hire Pivot`, `hirepivot.com`, live origin `codesnooper.site`)
+- **Central Brand Config:** `src/shared/brand.ts` (`Hire Pivot`, `hirepivot.com`, live origin `hirepivot.in`)
 - **Database & Storage:** Firebase Firestore + Vercel Blob (`career-profiles/{uid}/...` for private uploads)
 
 ### Key Feature Modules (`codesnooper-nextjs/src/features/`)
