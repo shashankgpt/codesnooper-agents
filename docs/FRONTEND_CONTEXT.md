@@ -1,4 +1,4 @@
-# CodeSnooper Frontend — Integration Guide for Agents Backend
+# Hire Pivot Frontend — Integration Guide for Agents Backend
 
 > This document gives the **codesnooper-agents** backend team full context on the
 > companion **codesnooper-nextjs** frontend application: what it does, its
@@ -8,7 +8,7 @@
 
 ## 1. What Is codesnooper-nextjs?
 
-`codesnooper-nextjs` is the **user-facing web application** for CodeSnooper — a
+`codesnooper-nextjs` is the **user-facing web application** for Hire Pivot — a
 tailored resume platform for multi-hat developers. It is a full-stack Next.js
 application that handles:
 

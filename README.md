@@ -1,4 +1,4 @@
-# CodeSnooper Agents 🤖
+# Hire Pivot Agents 🤖
 
 Agent workflows platform powered by LangChain, LangGraph, and FastAPI — deployed on [Modal.com](https://modal.com).
 
@@ -92,7 +92,7 @@ The application runs at **http://localhost:8000**:
 ```bash
 # Hello endpoint
 curl http://localhost:8000/api/v1/hello
-# Output: {"message":"Hello from CodeSnooper Agents! 🚀","environment":"development","version":"0.1.0"}
+# Output: {"message":"Hello from Hire Pivot Agents! 🚀","environment":"development","version":"0.1.0"}
 
 # Health check
 curl http://localhost:8000/api/v1/health
