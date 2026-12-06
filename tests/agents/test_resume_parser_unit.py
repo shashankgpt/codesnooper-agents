@@ -104,7 +104,7 @@ def test_resume_schema_structure() -> None:
         ],
         projects=[
             Project(
-                name="CodeSnooper Agents",
+                name="Hire Pivot Agents",
                 description="Autonomous multi-agent workflows",
                 technologies=["Python", "LangChain", "LangGraph"],
             )
