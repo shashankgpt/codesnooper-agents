@@ -5,6 +5,7 @@ from functools import partial
 from google import genai
 from langsmith import Client
 
+from app.brand import WELCOME_MESSAGE
 from app.config import Settings
 from app.models.common import HealthResponse, HelloResponse
 from app.repositories.firebase_client import firebase_service
@@ -21,7 +22,7 @@ class HealthController:
     def get_hello(self) -> HelloResponse:
         """Construct welcome payload."""
         return HelloResponse(
-            message="Hello from Hire Pivot Agents! 🚀",
+            message=WELCOME_MESSAGE,
             environment=self._settings.app_env,
             version="0.1.0",
         )

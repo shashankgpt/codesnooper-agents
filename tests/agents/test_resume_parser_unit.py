@@ -10,6 +10,7 @@ from app.agents.resume_parser_agent import (
     detect_source_node,
     route_after_fetch,
 )
+from app.brand import SERVICE_NAME
 from app.config import get_settings
 from app.models.resume import (
     Certificate,
@@ -104,7 +105,7 @@ def test_resume_schema_structure() -> None:
         ],
         projects=[
             Project(
-                name="Hire Pivot Agents",
+                name=SERVICE_NAME,
                 description="Autonomous multi-agent workflows",
                 technologies=["Python", "LangChain", "LangGraph"],
             )
