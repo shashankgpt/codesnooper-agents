@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 
+from app.brand import SERVICE_NAME
 from app.core.exceptions import register_exception_handlers
 from app.core.middleware import TimingMiddleware, TokenAuthMiddleware
 from app.core.sentry import init_sentry
@@ -34,7 +35,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
 
     app = FastAPI(
-        title="Hire Pivot Agents",
+        title=SERVICE_NAME,
         description="Agent workflows platform powered by FastAPI, LangChain, and LangGraph",
         version="0.1.0",
         lifespan=lifespan,

@@ -1,13 +1,19 @@
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from app.brand import SERVICE_NAME, WELCOME_MESSAGE
 
 
 def test_hello_endpoint(client: TestClient) -> None:
     """Verify /api/v1/hello returns the expected greeting and metadata."""
+    assert isinstance(client.app, FastAPI)
+    assert client.app.title == SERVICE_NAME
+
     response = client.get("/api/v1/hello")
     assert response.status_code == 200
 
     data = response.json()
-    assert "Hello from Hire Pivot Agents!" in data["message"]
+    assert data["message"] == WELCOME_MESSAGE
     assert "environment" in data
     assert "version" in data
     assert data["version"] == "0.1.0"
