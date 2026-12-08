@@ -52,8 +52,10 @@ async def run_agent_task(task_id: str, agent_name: str, payload: dict[str, Any])
     from app.controllers.resume_controller import ResumeController
     from app.core.resume_jobs import (
         persist_profile_and_complete_job,
+        run_job_parse_job,
         run_portfolio_generate_job,
         run_resume_combine_job,
+        run_resume_gap_analyze_job,
         run_resume_generate_job,
         run_resume_sync_job,
     )
@@ -75,6 +77,10 @@ async def run_agent_task(task_id: str, agent_name: str, payload: dict[str, Any])
             result = await run_portfolio_generate_job(task_id, payload)
         elif agent_name == "resume_generate":
             result = await run_resume_generate_job(task_id, payload)
+        elif agent_name == "resume_gap_analyze":
+            result = await run_resume_gap_analyze_job(task_id, payload)
+        elif agent_name == "job_parse":
+            result = await run_job_parse_job(task_id, payload)
         elif agent_name == "resume_combine":
             result = await run_resume_combine_job(task_id, payload)
         elif agent_name == "resume_parse":

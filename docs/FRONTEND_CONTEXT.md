@@ -31,8 +31,8 @@
 | Collection / Path | Primary Writers | Notes |
 |:---|:---|:---|
 | `profile/{uid}` | Agents + Career Profile API | Master unified career profile (`ResumeSchema` + `narrative_context` + `raw_text`) |
-| `userPreferences/{uid}` | Frontend (`/api/user-preferences`) | Work mode, target role/job, seniority, salary, visa, company exclusions/targets (read by `resume_generator_controller.py`) |
-| `resumes/{id}` | Frontend + Agents (`resume_generate`) | Resume docs; agent-generated resumes set `source: "ai_generated"` and `userId` (email) + `uid` |
+| `userPreferences/{uid}` | Frontend (`/api/user-preferences`) | Work mode, target role(s)/categories, preferred/avoided stack, archetype, notice period, comp priority, seniority, salary, visa, company exclusions/targets (read by `resume_generator_controller.py` & `resume_gap_controller.py`) |
+| `resumes/{id}` | Frontend + Agents (`resume_generate`) | Resume docs; agent-generated resumes set `source: "ai_generated"`, `userId` (email) + `uid`, plus `targetContext`, `groundingAudit`, and `skillGapsForPrep` |
 | `portfolios/{id}` | Frontend + Agents (`portfolio_generate`) | PortfolioV2 docs (`status: 0 \| 1 \| 2`, `draftData`, phone excluded) |
 | `resume_parse_jobs/{job_id}` | Agents | Async job state read directly by Next.js polling endpoints |
 | `careerProfileImports`, `resumeGenerations`, `portfolioGenerations` | Frontend | Ownership & job tracking records |
@@ -43,6 +43,7 @@
 
 - **Frontend AI (`modules/ai/`, `/api/ai`, `/api/job-match/*`):** Runs streaming LangChain.js calls (cover letters, bio rewrite, inline text improvement, JD match analysis) directly on Vercel, grounded by `profile/{uid}.raw_text` when signed in.
 - **Agents Backend (`codesnooper-agents`):** Called via `src/lib/agentClient.ts` (`RESUME_AGENT_API_URL`, HMAC `M2M_SIGNING_SECRET` or `API_GATEWAY_TOKEN`, `X-User-Id`) for:
-  - Long-running parsing/scraping (`/resume/parse`, `/resume/combine`)
+  - Long-running parsing/scraping (`/resume/parse`, `/resume/combine`, `/jobs/parse`)
   - Cross-document consolidation (`/resume/sync`)
-  - Multi-step LangGraph curation with `PIIVault` (`/resume/generate`, `/portfolio/generate`, `/portfolio/enhance`)
+  - Pre-generation HITL gap analysis (`/resume/analyze-gaps`)
+  - Multi-step LangGraph curation with `PIIVault` & anti-fabrication grounding verification (`/resume/generate`, `/portfolio/generate`, `/portfolio/enhance`)

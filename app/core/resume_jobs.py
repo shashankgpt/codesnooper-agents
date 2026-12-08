@@ -262,6 +262,28 @@ async def run_resume_generate_job(job_id: str, payload: dict[str, Any]) -> dict[
     return await controller.generate_resume(request, job_id)
 
 
+async def run_resume_gap_analyze_job(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Run pre-generation HITL gap analysis against user's profile and target context."""
+    from app.config import get_settings
+    from app.controllers.resume_gap_controller import ResumeGapController
+    from app.models.resume_generator import GapAnalysisRequest
+
+    request = GapAnalysisRequest.model_validate(payload)
+    controller = ResumeGapController(get_settings())
+    return await controller.analyze_gaps(request, job_id)
+
+
+async def run_job_parse_job(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Parse a job URL or description into structured ParsedJobDetails."""
+    from app.config import get_settings
+    from app.controllers.job_parser_controller import JobParserController
+    from app.models.jobs import JobParseJobRequest
+
+    request = JobParseJobRequest.model_validate(payload)
+    controller = JobParserController(get_settings())
+    return await controller.parse_job(request, job_id)
+
+
 async def _run_local_resume_parse(
     job_id: str,
     payload: dict[str, Any],
@@ -286,6 +308,12 @@ async def _run_local_resume_parse(
             return
         if agent_name == "resume_generate":
             await run_resume_generate_job(job_id, payload)
+            return
+        if agent_name == "resume_gap_analyze":
+            await run_resume_gap_analyze_job(job_id, payload)
+            return
+        if agent_name == "job_parse":
+            await run_job_parse_job(job_id, payload)
             return
         if agent_name == "resume_combine":
             await run_resume_combine_job(job_id, payload)
@@ -321,3 +349,6 @@ async def _run_local_resume_parse(
             )
         except Exception:
             logger.exception("Could not save failure status for resume parse job %s", job_id)
+
+
+run_local_resume_job = _run_local_resume_parse

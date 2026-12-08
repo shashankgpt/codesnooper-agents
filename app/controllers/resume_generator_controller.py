@@ -1,8 +1,6 @@
-import copy
-import json
 import logging
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from langsmith import tracing_context
@@ -10,6 +8,12 @@ from langsmith import tracing_context
 from app.agents.resume_generator_agent import ResumeGeneratorAgent
 from app.config import Settings, flush_tracing
 from app.core.pii_anonymizer import PIIVault
+from app.core.profile_context import (
+    anonymize_hitl_answers,
+    anonymize_profile_context,
+    merge_confirmed_hitl_answers_into_profile,
+    sanitize_timestamps,
+)
 from app.models.resume_generator import (
     ResumeCustomSection,
     ResumeGenerateJobRequest,
@@ -20,21 +24,8 @@ from app.repositories.firebase_client import firebase_service
 logger = logging.getLogger(__name__)
 
 
-def sanitize_timestamps(obj: Any) -> Any:
-    """Recursively convert datetime, date, or Firestore timestamp objects to ISO strings."""
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if hasattr(obj, "isoformat") and callable(obj.isoformat):
-        return obj.isoformat()
-    if isinstance(obj, dict):
-        return {k: sanitize_timestamps(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [sanitize_timestamps(v) for v in obj]
-    return obj
-
-
 class ResumeGeneratorController:
-    """Orchestrates ATS resume curation, PII anonymization & restoration, and Firestore persistence."""
+    """Orchestrates ATS resume curation, HITL profile enrichment, PII protection, and persistence."""
 
     sanitize_timestamps = staticmethod(sanitize_timestamps)
 
@@ -86,86 +77,65 @@ class ResumeGeneratorController:
             ):
                 raise ValueError("Forbidden: You do not have permission to modify this resume.")
 
-        # 2. Extract candidate contact info and hints (CRITICAL: retain phone and email!)
-        safe_profile: dict[str, Any] = copy.deepcopy(profile_data)
-        basic_info = safe_profile.get("basicInfo")
-        basic_dict = basic_info if isinstance(basic_info, dict) else {}
+        # 2. Enrich profile/{uid} with confirmed HITL answers when save_to_profile is enabled
+        active_profile = profile_data
+        if request.save_to_profile and request.hitl_answers:
+            enriched_profile, profile_changed = merge_confirmed_hitl_answers_into_profile(
+                profile_data, request.hitl_answers
+            )
+            if profile_changed:
+                profile_patch = {
+                    k: enriched_profile[k]
+                    for k in ("skills", "experience", "narrative_context", "raw_text", "updatedAt")
+                    if k in enriched_profile
+                }
+                await firebase_service.async_merge(f"profile/{request.uid}", profile_patch)
+                active_profile = enriched_profile
 
-        name_val = (
-            safe_profile.get("full_name") or safe_profile.get("name") or basic_dict.get("name")
+        # 3. Extract contact hints and anonymize PII with PIIVault
+        ctx = anonymize_profile_context(active_profile, fallback_email=request.user_email)
+        anonymized_hitl = (
+            anonymize_hitl_answers(request.hitl_answers, ctx.vault, ctx.name_hint)
+            if request.hitl_answers
+            else []
         )
-        name_hint = (
-            str(name_val).strip() if isinstance(name_val, str) and name_val.strip() else None
-        )
-
-        email_val = safe_profile.get("email") or basic_dict.get("email") or request.user_email
-        email_clean = (
-            str(email_val).strip() if isinstance(email_val, str) and email_val.strip() else ""
-        )
-
-        phone_val = safe_profile.get("phone") or basic_dict.get("phone")
-        phone_clean = (
-            str(phone_val).strip() if isinstance(phone_val, str) and phone_val.strip() else ""
-        )
-
-        # 3. Anonymize PII with PIIVault
-        vault = PIIVault()
-        raw_text_val = safe_profile.pop("raw_text", None)
-        narrative_val = safe_profile.pop("narrative_context", None)
-        if raw_text_val and narrative_val:
-            if str(narrative_val).strip() and str(narrative_val).strip() not in str(raw_text_val):
-                raw_text = f"{raw_text_val}\n\n## Additional Context & Highlights\n{narrative_val}"
-            else:
-                raw_text = str(raw_text_val)
-        elif raw_text_val:
-            raw_text = str(raw_text_val)
-        elif narrative_val:
-            raw_text = str(narrative_val)
-        else:
-            raw_text = ""
-
-        anonymized_raw_text = (
-            vault.anonymize_text(raw_text, candidate_name=name_hint) if raw_text else None
-        )
-
-        profile_json = json.dumps(safe_profile, ensure_ascii=False, default=str)
-        anonymized_profile_json = vault.anonymize_text(profile_json, candidate_name=name_hint)
-        anonymized_profile_data: dict[str, Any] = json.loads(anonymized_profile_json)
-
-        # Ensure contact placeholders exist in vault even if not masked in JSON
-        if email_clean and not any(
-            v.lower() == email_clean.lower() for v in vault.vault_map.values()
-        ):
-            vault.register("EMAIL", email_clean)
-        if phone_clean and not any(
-            v.lower() == phone_clean.lower() for v in vault.vault_map.values()
-        ):
-            vault.register("PHONE", phone_clean)
-        if name_hint and not any(v.lower() == name_hint.lower() for v in vault.vault_map.values()):
-            vault.register("NAME", name_hint)
 
         target_role = (
             request.target_role
+            or (request.target_context.target_role_title if request.target_context else None)
+            or (
+                request.target_context.specific_job.job_title
+                if request.target_context and request.target_context.specific_job
+                else None
+            )
+            or (request.target_context.role_category if request.target_context else None)
             or preferences_data.get("targetRole")
-            or safe_profile.get("target_role")
-            or safe_profile.get("jobTitle")
+            or active_profile.get("target_role")
+            or active_profile.get("jobTitle")
         )
 
-        # 4. Invoke LangGraph curation agent
+        # 4. Invoke LangGraph curation + grounding audit agent
         project_name = (
             None if self.settings.langsmith_uses_agent_address else self.settings.langsmith_project
         )
+        agent_kwargs: dict[str, Any] = {}
+        if request.target_context is not None:
+            agent_kwargs["target_context"] = request.target_context
+        if anonymized_hitl:
+            agent_kwargs["hitl_answers"] = anonymized_hitl
+
         try:
             with tracing_context(
                 enabled=bool(self.settings.langsmith_api_key and self.settings.langsmith_tracing),
                 project_name=project_name,
             ):
                 curated_output = await self.agent.generate_resume(
-                    profile_data=anonymized_profile_data,
+                    profile_data=ctx.anonymized_profile_data,
                     preferences_data=preferences_data,
-                    raw_text=anonymized_raw_text,
+                    raw_text=ctx.anonymized_raw_text,
                     target_role=target_role,
                     model=request.model or "gemini",
+                    **agent_kwargs,
                 )
         finally:
             if self.settings.langsmith_api_key and self.settings.langsmith_tracing:
@@ -174,7 +144,7 @@ class ResumeGeneratorController:
         # 5. Restore real PII into curated output
         raw_json = curated_output.model_dump_json(by_alias=True)
         try:
-            restored_json = vault.restore_raw_json(raw_json)
+            restored_json = ctx.vault.restore_raw_json(raw_json)
         except ValueError as exc:
             if "residual placeholders" in str(exc):
                 raise ValueError(
@@ -195,20 +165,20 @@ class ResumeGeneratorController:
             or not restored_output.personal_info.email.strip()
             or "@" not in restored_output.personal_info.email
         ):
-            restored_output.personal_info.email = email_clean or request.user_email
-        if phone_clean and (
+            restored_output.personal_info.email = ctx.email_clean or request.user_email
+        if ctx.phone_clean and (
             not restored_output.personal_info.phone
             or not restored_output.personal_info.phone.strip()
         ):
-            restored_output.personal_info.phone = phone_clean
-        if name_hint and (
+            restored_output.personal_info.phone = ctx.phone_clean
+        if ctx.name_hint and (
             not restored_output.personal_info.full_name
             or not restored_output.personal_info.full_name.strip()
         ):
-            restored_output.personal_info.full_name = name_hint
+            restored_output.personal_info.full_name = ctx.name_hint
 
         # If custom_sections is empty but profile has certificates, backfill a section
-        certs = profile_data.get("certificates") or profile_data.get("certifications")
+        certs = active_profile.get("certificates") or active_profile.get("certifications")
         if not restored_output.custom_sections and certs and isinstance(certs, list):
             cert_lines: list[str] = []
             for cert in certs:
@@ -249,6 +219,14 @@ class ResumeGeneratorController:
             "createdAt": created_at,
             "updatedAt": now_iso,
         }
+
+        target_context_payload = (
+            request.target_context.model_dump(by_alias=True, mode="json")
+            if request.target_context is not None
+            else (existing_doc.get("targetContext") if existing_doc else None)
+        )
+        if target_context_payload is not None:
+            full_resume_doc["targetContext"] = target_context_payload
 
         if request.resume_id and existing_doc:
             await firebase_service.async_merge(f"resumes/{target_id}", full_resume_doc)

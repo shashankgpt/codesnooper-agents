@@ -1,10 +1,14 @@
-from typing import Any, TypedDict
+import asyncio
+import json
+import re
+from typing import Any, TypedDict, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langgraph.graph import StateGraph
+from pydantic import BaseModel
 
 from app.config import get_settings
 
@@ -95,3 +99,72 @@ def create_base_graph() -> StateGraph[AgentState]:
     and checkpointing strategies.
     """
     return StateGraph(AgentState)
+
+
+def _extract_structured_output[T: BaseModel](result: object, schema: type[T]) -> T | None:
+    """Extract a validated Pydantic model from LangChain structured output responses."""
+    if isinstance(result, schema):
+        return result
+    if isinstance(result, BaseModel):
+        return schema.model_validate(result.model_dump())
+    if isinstance(result, dict):
+        result_dict = cast("dict[str, object]", result)
+        parsed = result_dict.get("parsed")
+        if isinstance(parsed, schema):
+            return parsed
+        if isinstance(parsed, BaseModel):
+            return schema.model_validate(parsed.model_dump())
+        if isinstance(parsed, dict):
+            return schema.model_validate(parsed)
+
+        raw = result_dict.get("raw")
+        tool_calls = getattr(raw, "tool_calls", None) if raw is not None else None
+        content = getattr(raw, "content", None) if raw is not None else None
+        if tool_calls:
+            args = tool_calls[0].get("args", {})
+            if isinstance(args, str):
+                args = json.loads(args)
+            return schema.model_validate(args)
+        if content:
+            raw_str = content if isinstance(content, str) else str(content)
+            match = re.search(r"\{.*\}", raw_str, re.DOTALL)
+            if match:
+                return schema.model_validate_json(match.group(0))
+    return None
+
+
+async def invoke_structured_with_retry[T: BaseModel](
+    provider: str,
+    schema: type[T],
+    messages: list[BaseMessage],
+    *,
+    max_attempts: int = 3,
+    empty_error_message: str = "LLM returned empty or unparseable structured output",
+) -> T:
+    """Invoke a configured LLM with structured output and transient-error retries."""
+    llm = create_llm_for_provider(provider)
+    structured_llm = llm.with_structured_output(schema, include_raw=True)
+
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            result = await structured_llm.ainvoke(messages)
+            output = _extract_structured_output(result, schema)
+            if output is None:
+                raise ValueError(empty_error_message)
+            return output
+        except Exception as exc:
+            last_error = exc
+            err_str = str(exc)
+            is_transient = any(
+                k in err_str
+                for k in ["503", "429", "UNAVAILABLE", "NoneType", "unparseable", "empty"]
+            )
+            if is_transient and attempt < max_attempts:
+                await asyncio.sleep(attempt * 2)
+            else:
+                break
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(empty_error_message)

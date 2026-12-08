@@ -1,7 +1,5 @@
 import logging
-from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel
@@ -14,44 +12,25 @@ from app.models.resume import (
     ResumeSchema,
     ResumeSyncJobRequest,
 )
-from app.models.resume_generator import ResumeGenerateJobRequest
+from app.models.resume_generator import GapAnalysisRequest, ResumeGenerateJobRequest
 from app.repositories.firebase_client import firebase_service
+from app.views.job_dispatch import (
+    ResumeJobResponse,
+    enqueue_background_job,
+    extract_request_uid,
+    verify_uid_ownership,
+)
 
 router = APIRouter(tags=["resume"])
 logger = logging.getLogger(__name__)
 
-
-class ResumeParseJobResponse(BaseModel):
-    job_id: str
-    status: str
+ResumeParseJobResponse = ResumeJobResponse
 
 
 class ResumeParseJobStatusResponse(BaseModel):
     job_id: str
     status: str
     result: ResumeParseResponse | dict[str, Any] | None = None
-
-
-def _request_uid(request: Request) -> str:
-    uid = request.headers.get("x-user-id", "").strip()
-    if not uid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Missing X-User-Id header"
-        )
-    return uid
-
-
-async def _create_or_reuse_job(request: Request, job_data: dict[str, Any]) -> tuple[str, bool]:
-    idempotency_key = request.headers.get("idempotency-key", "").strip() or None
-    if idempotency_key and (
-        len(idempotency_key) > 128 or any(char.isspace() for char in idempotency_key)
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Idempotency-Key header"
-        )
-    return await firebase_service.async_create_or_get_resume_job(
-        uuid4().hex, idempotency_key, job_data
-    )
 
 
 @router.post(
@@ -64,10 +43,7 @@ async def combine_resume_profiles(
     request: ResumeCombineJobRequest, raw_request: Request
 ) -> ResumeParseJobResponse:
     """Validate profile state, then queue source parsing and profile combination."""
-    if _request_uid(raw_request) != request.uid:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="User ID does not match request"
-        )
+    verify_uid_ownership(raw_request, request.uid)
     try:
         current_profile = await firebase_service.async_get(f"profile/{request.uid}")
         if not current_profile:
@@ -92,31 +68,17 @@ async def combine_resume_profiles(
         "model": request.model,
         "combine_model": request.combine_model,
     }
-    job_id, created = await _create_or_reuse_job(
-        raw_request,
-        {
-            "uid": request.uid,
-            "status": "queued",
-            "result": None,
-            "job_type": "resume_combine",
-            "updated_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": raw_request.headers.get("idempotency-key"),
-        },
+    return await enqueue_background_job(
+        raw_request=raw_request,
+        uid=request.uid,
+        job_type="resume_combine",
+        agent_name="resume_combine",
+        payload=payload,
+        error_detail="Could not start profile combination",
+        create_or_get_job=firebase_service.async_create_or_get_resume_job,
+        merge_job=firebase_service.async_merge,
+        spawn_job=spawn_resume_parse,
     )
-    if not created:
-        return ResumeParseJobResponse(job_id=job_id, status="queued")
-    try:
-        await spawn_resume_parse(job_id, payload, agent_name="resume_combine")
-    except Exception as exc:
-        logger.exception("Could not dispatch profile combine job %s", job_id)
-        await firebase_service.async_merge(
-            f"resume_parse_jobs/{job_id}", {"status": "failed", "result": {"error": str(exc)}}
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not start profile combination",
-        ) from exc
-    return ResumeParseJobResponse(job_id=job_id, status="queued")
 
 
 @router.post(
@@ -129,37 +91,47 @@ async def sync_career_profile(
     request: ResumeSyncJobRequest, raw_request: Request
 ) -> ResumeParseJobResponse:
     """Validate user and queue background career profile synchronization."""
-    if _request_uid(raw_request) != request.uid:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="User ID does not match request"
-        )
-
-    payload = request.model_dump(mode="json")
-    job_id, created = await _create_or_reuse_job(
-        raw_request,
-        {
-            "uid": request.uid,
-            "status": "queued",
-            "result": None,
-            "job_type": "resume_sync",
-            "updated_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": raw_request.headers.get("idempotency-key"),
-        },
+    verify_uid_ownership(raw_request, request.uid)
+    return await enqueue_background_job(
+        raw_request=raw_request,
+        uid=request.uid,
+        job_type="resume_sync",
+        agent_name="resume_sync",
+        payload=request.model_dump(mode="json"),
+        error_detail="Could not start profile synchronization",
+        create_or_get_job=firebase_service.async_create_or_get_resume_job,
+        merge_job=firebase_service.async_merge,
+        spawn_job=spawn_resume_parse,
     )
-    if not created:
-        return ResumeParseJobResponse(job_id=job_id, status="queued")
-    try:
-        await spawn_resume_parse(job_id, payload, agent_name="resume_sync")
-    except Exception as exc:
-        logger.exception("Could not dispatch profile sync job %s", job_id)
-        await firebase_service.async_merge(
-            f"resume_parse_jobs/{job_id}", {"status": "failed", "result": {"error": str(exc)}}
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not start profile synchronization",
-        ) from exc
-    return ResumeParseJobResponse(job_id=job_id, status="queued")
+
+
+@router.post(
+    "/resume/analyze-gaps",
+    response_model=ResumeParseJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start an asynchronous HITL gap analysis job",
+    description=(
+        "Analyzes gaps between career profile and target context, returning up to 4 "
+        "HITL micro-prompts. Poll GET /api/v1/resume/jobs/{job_id}."
+    ),
+)
+async def analyze_resume_gaps(
+    request: GapAnalysisRequest,
+    raw_request: Request,
+) -> ResumeParseJobResponse:
+    """Validate user and queue pre-generation HITL gap analysis."""
+    verify_uid_ownership(raw_request, request.uid)
+    return await enqueue_background_job(
+        raw_request=raw_request,
+        uid=request.uid,
+        job_type="resume_gap_analyze",
+        agent_name="resume_gap_analyze",
+        payload=request.model_dump(mode="json"),
+        error_detail="Could not start resume gap analysis",
+        create_or_get_job=firebase_service.async_create_or_get_resume_job,
+        merge_job=firebase_service.async_merge,
+        spawn_job=spawn_resume_parse,
+    )
 
 
 @router.post(
@@ -174,36 +146,18 @@ async def generate_resume(
     raw_request: Request,
 ) -> ResumeParseJobResponse:
     """Validate user and queue background ATS resume generation."""
-    if _request_uid(raw_request) != request.uid:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="User ID does not match request"
-        )
-    payload = request.model_dump(mode="json")
-    job_id, created = await _create_or_reuse_job(
-        raw_request,
-        {
-            "uid": request.uid,
-            "status": "queued",
-            "result": None,
-            "job_type": "resume_generate",
-            "updated_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": raw_request.headers.get("idempotency-key"),
-        },
+    verify_uid_ownership(raw_request, request.uid)
+    return await enqueue_background_job(
+        raw_request=raw_request,
+        uid=request.uid,
+        job_type="resume_generate",
+        agent_name="resume_generate",
+        payload=request.model_dump(mode="json"),
+        error_detail="Could not start resume generation",
+        create_or_get_job=firebase_service.async_create_or_get_resume_job,
+        merge_job=firebase_service.async_merge,
+        spawn_job=spawn_resume_parse,
     )
-    if not created:
-        return ResumeParseJobResponse(job_id=job_id, status="queued")
-    try:
-        await spawn_resume_parse(job_id, payload, agent_name="resume_generate")
-    except Exception as exc:
-        logger.exception("Could not dispatch resume generation job %s", job_id)
-        await firebase_service.async_merge(
-            f"resume_parse_jobs/{job_id}", {"status": "failed", "result": {"error": str(exc)}}
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not start resume generation",
-        ) from exc
-    return ResumeParseJobResponse(job_id=job_id, status="queued")
 
 
 @router.post(
@@ -221,42 +175,25 @@ async def parse_resume(
     raw_request: Request,
 ) -> ResumeParseJobResponse:
     """Queue a resume parse from a public URL or a private uploaded Blob."""
-    if _request_uid(raw_request) != request.uid:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="User ID does not match request"
-        )
-    payload = request.model_dump(mode="json")
-    job_id, created = await _create_or_reuse_job(
-        raw_request,
-        {
-            "uid": request.uid,
-            "status": "queued",
-            "result": None,
-            "updated_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": raw_request.headers.get("idempotency-key"),
-        },
+    verify_uid_ownership(raw_request, request.uid)
+    return await enqueue_background_job(
+        raw_request=raw_request,
+        uid=request.uid,
+        job_type=None,
+        agent_name="resume_parse",
+        payload=request.model_dump(mode="json"),
+        error_detail="Could not start resume parsing",
+        create_or_get_job=firebase_service.async_create_or_get_resume_job,
+        merge_job=firebase_service.async_merge,
+        spawn_job=spawn_resume_parse,
     )
-    if not created:
-        return ResumeParseJobResponse(job_id=job_id, status="queued")
-    try:
-        await spawn_resume_parse(job_id, payload)
-    except Exception as exc:
-        logger.exception("Could not dispatch resume parse job %s", job_id)
-        await firebase_service.async_merge(
-            f"resume_parse_jobs/{job_id}", {"status": "failed", "result": {"error": str(exc)}}
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not start resume parsing",
-        ) from exc
-    return ResumeParseJobResponse(job_id=job_id, status="queued")
 
 
 @router.get("/resume/jobs/{job_id}", response_model=ResumeParseJobStatusResponse)
 async def get_resume_parse_job(job_id: str, request: Request) -> ResumeParseJobStatusResponse:
     """Return the current status and final result for a queued parse."""
     job = await firebase_service.async_get(f"resume_parse_jobs/{job_id}")
-    if not job or job.get("uid") != _request_uid(request):
+    if not job or job.get("uid") != extract_request_uid(request):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Resume parse job not found",
@@ -272,7 +209,7 @@ async def get_resume_parse_job(job_id: str, request: Request) -> ResumeParseJobS
 async def delete_resume_parse_job(job_id: str, request: Request) -> None:
     """Remove the pollable job result after the client has consumed it."""
     job = await firebase_service.async_get(f"resume_parse_jobs/{job_id}")
-    if not job or job.get("uid") != _request_uid(request):
+    if not job or job.get("uid") != extract_request_uid(request):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Resume parse job not found",
