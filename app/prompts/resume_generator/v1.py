@@ -1,9 +1,15 @@
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from app.models.resume_generator import HitlAnswer, ResumeDraftOutput, ResumeTargetContext
+from app.models.resume_generator import (
+    ApplicationChannel,
+    HitlAnswer,
+    ResumeDraftOutput,
+    ResumeTargetContext,
+)
 
 SYSTEM_RESUME_GENERATOR = """You are an expert technical resume writer and ATS optimization specialist for top-tier software engineering roles.
 Your mission is to transform a candidate's career profile into an elite, single-column SWE ATS resume formatted for maximum parser score and hiring manager signal.
@@ -25,7 +31,7 @@ HARD CONSTRAINTS & ATS CURATION PRINCIPLES:
 
 3. TARGETING, CHANNEL & PAGE BUDGET CURATION:
    - When `target_context` is present, tailor summary, bullet selection, ordering, and verified skill emphasis to `targetRoleTitle` / `roleCategory` / `specificJob`.
-   - `applicationChannel` framing:
+   - Channel framing (use `effective_application_channel` — explicit `applicationChannel` override when provided, or inferred from onboarding `preferences`):
      * `standard_ats`: clear standard headings, exact verified keyword alignment, ATS-parseable phrasing.
      * `early_stage_startup`: emphasize 0-to-1 ownership, rapid shipping, end-to-end delivery, and pragmatic engineering.
      * `engineering_leadership`: highlight technical strategy, architecture governance, mentorship, cross-team execution, and reliability.
@@ -108,6 +114,98 @@ def _summarize_hitl_answers(hitl_answers: list[HitlAnswer] | None) -> dict[str, 
     return summary
 
 
+_VALID_APPLICATION_CHANNELS: dict[str, ApplicationChannel] = {
+    "standard_ats": "standard_ats",
+    "early_stage_startup": "early_stage_startup",
+    "engineering_leadership": "engineering_leadership",
+    "freelance_consulting": "freelance_consulting",
+}
+_LEADERSHIP_ARCHETYPES = frozenset({"tech_lead", "people_manager"})
+_LEADERSHIP_SENIORITIES = frozenset({"staff_principal", "lead", "engineering_manager"})
+_LARGE_COMPANY_STAGES = frozenset({"enterprise", "faang_bigtech"})
+
+
+def _extract_str(source: Mapping[str, object] | None, *keys: str) -> str | None:
+    """Return the first non-empty stripped string value for the given keys."""
+    if not source:
+        return None
+    for key in keys:
+        val = source.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _extract_str_set(source: Mapping[str, object] | None, *keys: str) -> set[str]:
+    """Return a normalized lowercase set of strings from a sequence or string field."""
+    if not source:
+        return set()
+    for key in keys:
+        val = source.get(key)
+        if isinstance(val, (list, tuple, set)):
+            return {item.strip().lower() for item in val if isinstance(item, str) and item.strip()}
+        if isinstance(val, str) and val.strip():
+            return {val.strip().lower()}
+    return set()
+
+
+def infer_application_channel(
+    target_context: ResumeTargetContext | Mapping[str, object] | None,
+    preferences_data: Mapping[str, object] | None = None,
+) -> ApplicationChannel:
+    """Resolve effective application channel from explicit override or onboarding preferences."""
+    explicit_channel: str | None = None
+    role_category: str | None = None
+    target_role_title: str | None = None
+
+    if isinstance(target_context, ResumeTargetContext):
+        explicit_channel = target_context.application_channel
+        role_category = target_context.role_category
+        target_role_title = target_context.target_role_title
+    elif isinstance(target_context, Mapping):
+        explicit_channel = _extract_str(target_context, "application_channel", "applicationChannel")
+        role_category = _extract_str(target_context, "role_category", "roleCategory")
+        target_role_title = _extract_str(target_context, "target_role_title", "targetRoleTitle")
+
+    if explicit_channel:
+        matched = _VALID_APPLICATION_CHANNELS.get(explicit_channel.strip().lower())
+        if matched is not None:
+            return matched
+
+    archetype = (
+        _extract_str(preferences_data, "engineeringArchetype", "engineering_archetype") or ""
+    ).lower()
+    seniority = (_extract_str(preferences_data, "seniorityLevel", "seniority_level") or "").lower()
+    effective_role_category = (
+        role_category or _extract_str(preferences_data, "roleCategory", "role_category") or ""
+    ).lower()
+    role_title_lower = (target_role_title or "").lower()
+
+    if (
+        archetype in _LEADERSHIP_ARCHETYPES
+        or seniority in _LEADERSHIP_SENIORITIES
+        or effective_role_category == "engineering_manager"
+        or "engineering manager" in role_title_lower
+    ):
+        return "engineering_leadership"
+
+    company_stages = _extract_str_set(preferences_data, "companyStages", "company_stages")
+    company_culture = _extract_str_set(preferences_data, "companyCulture", "company_culture")
+    has_large_company_stage = bool(company_stages & _LARGE_COMPANY_STAGES)
+
+    if (
+        archetype == "founding_engineer"
+        or "founding engineer" in role_title_lower
+        or (
+            not has_large_company_stage
+            and ("seed_early" in company_stages or "fast_paced_startup" in company_culture)
+        )
+    ):
+        return "early_stage_startup"
+
+    return "standard_ats"
+
+
 def build_resume_generator_prompts(
     profile_data: dict[str, Any],
     preferences_data: dict[str, Any] | None = None,
@@ -117,9 +215,11 @@ def build_resume_generator_prompts(
     hitl_answers: list[HitlAnswer] | None = None,
 ) -> list[BaseMessage]:
     """Build the system and user messages for ATS resume generation."""
+    effective_channel = infer_application_channel(target_context, preferences_data)
     user_context: dict[str, Any] = {
         "profile": profile_data,
         "preferences": preferences_data or {},
+        "effective_application_channel": effective_channel,
     }
     if target_role:
         user_context["target_role_hint"] = target_role

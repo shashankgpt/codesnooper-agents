@@ -1,7 +1,9 @@
-from typing import Any
+import json
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langchain_core.messages import BaseMessage
 
 from app.agents.resume_generator_agent import ResumeGeneratorAgent
 from app.agents.resume_grounding import analyze_resume_grounding
@@ -86,6 +88,102 @@ def test_anti_fabrication_prompt_rules_and_target_context_injection() -> None:
     assert "excluded_skills" in human_content
     assert "Rust" in human_content
     assert "50k RPS" in human_content
+
+
+def _extract_prompt_payload(messages: list[BaseMessage]) -> dict[str, object]:
+    """Parse JSON context payload embedded in the human prompt message."""
+    content = str(messages[1].content)
+    json_block = content.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+    return cast("dict[str, object]", json.loads(json_block))
+
+
+def test_resume_target_context_defaults_and_application_channel_inference() -> None:
+    """ResumeTargetContext omits applicationChannel by default and prompts infer effective channel."""
+    default_target = ResumeTargetContext()
+    assert default_target.application_channel is None
+    assert "effective_application_channel" in SYSTEM_RESUME_GENERATOR
+    assert "applicationChannel" in SYSTEM_RESUME_GENERATOR
+
+    profile: dict[str, object] = {"full_name": "Alex Rivera", "skills": ["Go"]}
+
+    # 1. early_stage_startup via founding_engineer, seed_early, and fast_paced_startup
+    for startup_prefs in (
+        {"engineeringArchetype": "founding_engineer"},
+        {"companyStages": ["seed_early"]},
+        {"companyCulture": ["fast_paced_startup"]},
+        {"engineering_archetype": "founding_engineer"},
+    ):
+        target = ResumeTargetContext(target_role_title="Backend Engineer")
+        payload = _extract_prompt_payload(
+            build_resume_generator_prompts(
+                profile_data=profile,
+                preferences_data=startup_prefs,
+                target_context=target,
+            )
+        )
+        assert payload["effective_application_channel"] == "early_stage_startup"
+        assert target.application_channel is None
+        assert cast("dict[str, object]", payload["target_context"])["applicationChannel"] is None
+
+    # 2. enterprise / faang_bigtech prevents seed_early / fast_paced_startup inference
+    for large_org_prefs in (
+        {"companyStages": ["seed_early", "enterprise"]},
+        {"companyStages": ["faang_bigtech"], "companyCulture": ["fast_paced_startup"]},
+    ):
+        payload = _extract_prompt_payload(
+            build_resume_generator_prompts(
+                profile_data=profile,
+                preferences_data=large_org_prefs,
+                target_context=ResumeTargetContext(target_role_title="Backend Engineer"),
+            )
+        )
+        assert payload["effective_application_channel"] == "standard_ats"
+
+    # 3. engineering_leadership via archetype, seniorityLevel, or role_category
+    for leadership_target, leadership_prefs in (
+        (ResumeTargetContext(), {"engineeringArchetype": "tech_lead"}),
+        (ResumeTargetContext(), {"engineeringArchetype": "people_manager"}),
+        (ResumeTargetContext(), {"seniorityLevel": "staff_principal"}),
+        (ResumeTargetContext(), {"seniority_level": "lead"}),
+        (ResumeTargetContext(role_category="engineering_manager"), {}),
+    ):
+        payload = _extract_prompt_payload(
+            build_resume_generator_prompts(
+                profile_data=profile,
+                preferences_data=leadership_prefs,
+                target_context=leadership_target,
+            )
+        )
+        assert payload["effective_application_channel"] == "engineering_leadership"
+
+    # 4. standard_ats fallback when neither target nor preferences signal startup/leadership
+    fallback_payload = _extract_prompt_payload(
+        build_resume_generator_prompts(
+            profile_data=profile,
+            preferences_data={},
+            target_context=ResumeTargetContext(target_role_title="Senior Backend Engineer"),
+        )
+    )
+    assert fallback_payload["effective_application_channel"] == "standard_ats"
+
+    # 5. explicit application_channel overrides inferred preferences (both model and dict)
+    explicit_model_payload = _extract_prompt_payload(
+        build_resume_generator_prompts(
+            profile_data=profile,
+            preferences_data={"engineeringArchetype": "founding_engineer"},
+            target_context=ResumeTargetContext(application_channel="standard_ats"),
+        )
+    )
+    assert explicit_model_payload["effective_application_channel"] == "standard_ats"
+
+    explicit_dict_payload = _extract_prompt_payload(
+        build_resume_generator_prompts(
+            profile_data=profile,
+            preferences_data={"engineeringArchetype": "tech_lead"},
+            target_context={"applicationChannel": "freelance_consulting"},
+        )
+    )
+    assert explicit_dict_payload["effective_application_channel"] == "freelance_consulting"
 
 
 @pytest.mark.asyncio

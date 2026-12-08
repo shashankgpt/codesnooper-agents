@@ -108,9 +108,9 @@ class ResumeTargetContext(BaseModel):
     target_type: TargetType = Field(default="general", description="General role vs specific job")
     role_category: str | None = Field(default=None, description="Primary role category")
     target_role_title: str | None = Field(default=None, description="Explicit target role title")
-    application_channel: ApplicationChannel = Field(
-        default="standard_ats",
-        description="Target application audience / channel",
+    application_channel: ApplicationChannel | None = Field(
+        default=None,
+        description="Optional legacy override for application audience / channel; inferred from userPreferences when omitted",
     )
     page_budget: PageBudget = Field(
         default="one_page",

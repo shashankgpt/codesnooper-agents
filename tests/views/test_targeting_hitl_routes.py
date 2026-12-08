@@ -223,3 +223,71 @@ async def test_local_runner_dispatches_gap_analyze_and_job_parse_and_records_err
     ]
     assert len(failed_calls) == 1
     assert "Unsafe or private job URL" in failed_calls[0]["result"]["error"]
+
+
+def test_analyze_gaps_succeeds_when_application_channel_omitted(
+    auth_client: TestClient,
+) -> None:
+    """POST /api/v1/resume/analyze-gaps accepts targetContext without applicationChannel."""
+    with (
+        patch(
+            "app.views.resume.firebase_service.async_create_or_get_resume_job",
+            new_callable=AsyncMock,
+            return_value=("gap-job-no-channel", True),
+        ),
+        patch("app.views.resume.spawn_resume_parse", new_callable=AsyncMock) as mock_spawn,
+    ):
+        resp = auth_client.post(
+            "/api/v1/resume/analyze-gaps",
+            headers=_headers(uid="valid-user", idempotency_key="gap-idem-no-channel"),
+            json={
+                "uid": "valid-user",
+                "targetContext": {
+                    "targetType": "specific_job",
+                    "targetRoleTitle": "Senior Backend Engineer",
+                    "pageBudget": "one_page",
+                    "spotlightSkills": ["Go", "Kafka"],
+                },
+            },
+        )
+    assert resp.status_code == 202
+    assert resp.json() == {"job_id": "gap-job-no-channel", "status": "queued"}
+    spawned_payload: dict[str, Any] = mock_spawn.call_args[0][1]
+    assert spawned_payload["target_context"]["application_channel"] is None
+    assert spawned_payload["target_context"]["target_role_title"] == "Senior Backend Engineer"
+
+
+def test_resume_generate_succeeds_when_application_channel_omitted(
+    auth_client: TestClient,
+) -> None:
+    """POST /api/v1/resume/generate accepts targetContext without applicationChannel."""
+    with (
+        patch(
+            "app.views.resume.firebase_service.async_create_or_get_resume_job",
+            new_callable=AsyncMock,
+            return_value=("gen-job-no-channel", True),
+        ),
+        patch("app.views.resume.spawn_resume_parse", new_callable=AsyncMock) as mock_spawn,
+    ):
+        resp = auth_client.post(
+            "/api/v1/resume/generate",
+            headers=_headers(uid="valid-user"),
+            json={
+                "uid": "valid-user",
+                "userEmail": "valid@example.com",
+                "templateId": "clean-ats",
+                "targetContext": {
+                    "targetType": "general",
+                    "roleCategory": "backend",
+                    "targetRoleTitle": "Senior Backend Engineer",
+                    "pageBudget": "one_page",
+                    "curateSimilarJobs": True,
+                },
+                "saveToProfile": True,
+            },
+        )
+    assert resp.status_code == 202
+    assert resp.json() == {"job_id": "gen-job-no-channel", "status": "queued"}
+    spawned_payload: dict[str, Any] = mock_spawn.call_args[0][1]
+    assert spawned_payload["target_context"]["application_channel"] is None
+    assert spawned_payload["target_context"]["role_category"] == "backend"

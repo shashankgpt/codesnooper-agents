@@ -1,4 +1,5 @@
-from typing import Any
+import json
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +14,7 @@ from app.models.resume_generator import (
     ResumeTargetContext,
     SpecificJobTargetInput,
 )
+from app.prompts.resume_gap.v1 import build_resume_gap_prompts
 
 
 @pytest.mark.asyncio
@@ -185,3 +187,35 @@ async def test_resume_gap_controller_fails_when_profile_missing() -> None:
         pytest.raises(ValueError, match="Career profile not found"),
     ):
         await controller.analyze_gaps(GapAnalysisRequest(uid="uid-missing"), "gap-job-missing")
+
+
+def test_build_resume_gap_prompts_infers_effective_application_channel() -> None:
+    """Gap prompts infer effective_application_channel when targetContext omits applicationChannel."""
+    profile: dict[str, object] = {"full_name": "{{PII_NAME_1}}", "skills": ["Python", "Go"]}
+    omitted_target = ResumeTargetContext(target_role_title="Senior Backend Engineer")
+    assert omitted_target.application_channel is None
+
+    for prefs, expected_channel in (
+        ({"engineeringArchetype": "founding_engineer"}, "early_stage_startup"),
+        ({"seniorityLevel": "staff_principal"}, "engineering_leadership"),
+        ({}, "standard_ats"),
+    ):
+        messages = build_resume_gap_prompts(
+            profile_data=profile,
+            preferences_data=prefs,
+            target_context=omitted_target,
+        )
+        human_content = str(messages[1].content)
+        json_block = human_content.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+        payload = cast("dict[str, object]", json.loads(json_block))
+        assert payload["effective_application_channel"] == expected_channel
+        assert cast("dict[str, object]", payload["target_context"])["applicationChannel"] is None
+
+    override_messages = build_resume_gap_prompts(
+        profile_data=profile,
+        preferences_data={"engineeringArchetype": "founding_engineer"},
+        target_context=ResumeTargetContext(application_channel="freelance_consulting"),
+    )
+    override_json = str(override_messages[1].content).split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+    override_payload = cast("dict[str, object]", json.loads(override_json))
+    assert override_payload["effective_application_channel"] == "freelance_consulting"

@@ -4,6 +4,7 @@ from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.models.resume_generator import ResumeTargetContext
+from app.prompts.resume_generator.v1 import infer_application_channel
 
 SYSTEM_RESUME_GAP = """You are an expert technical career coach and ATS gap analyst.
 Compare a candidate's verified career profile against their resume target context (role, channel, or specific job description) and surface ONLY high-leverage, non-redundant gaps before resume generation.
@@ -43,6 +44,9 @@ def build_resume_gap_prompts(
     user_context: dict[str, Any] = {
         "profile": profile_data,
         "preferences": preferences_data or {},
+        "effective_application_channel": infer_application_channel(
+            target_context, preferences_data
+        ),
         "target_context": (
             target_context.model_dump(by_alias=True, mode="json")
             if target_context is not None
